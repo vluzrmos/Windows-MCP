@@ -8,9 +8,14 @@ from collections.abc import Callable, Iterator
 from typing import Any, Literal
 
 from mcp.types import ToolAnnotations
-from windows_mcp.desktop.utils import as_bool as _as_bool
+from windows_mcp.desktop.utils import (
+    as_bool as _as_bool,
+    remove_private_use_chars,
+    repair_surrogates,
+)
 from windows_mcp.elements.report import ElementError, disposition_text
 from windows_mcp.infrastructure import with_analytics
+from windows_mcp.tree.views import format_failed_windows_list
 from fastmcp import Context
 
 
@@ -475,7 +480,9 @@ def register(
             "Types text at specified coordinates [x, y] or passing a UI element's label (#N from "
             "Snapshot). Set clear=True to clear existing text first (Home, Shift+End, Backspace; "
             "never Ctrl+A), False to append; the answer says how the field was cleared and "
-            "what it reads back, and warns when focus moved away while typing. Set "
+            "what it reads back, and warns when focus moved away while typing. If the "
+            "field reads back without the typed text, Type fails with an error and does "
+            "not press Enter. Set "
             "press_enter=True to submit after typing. Set caret_position to 'start' or 'end' "
             "(Home/End; Ctrl+Home/Ctrl+End in a multi-line field), or 'idle' (default). "
             "Provide either loc or label. clear and press_enter "
@@ -808,8 +815,18 @@ def register(
 
             remaining = deadline - time.monotonic()
             if remaining <= 0:
+                # Tree conditions keep their last capture on the checker (see _wait_checker).
+                desktop_state = getattr(check, "last_state", None)
+                tree_state = getattr(desktop_state, "tree_state", None)
+                failed_handles = getattr(tree_state, "failed_handles", None) or []
+                failed_suffix = ""
+                if failed_handles:
+                    failed_windows = getattr(tree_state, "failed_windows", None) or {}
+                    summary = format_failed_windows_list(failed_handles, failed_windows)
+                    failed_suffix = f" ({repair_surrogates(remove_private_use_chars(summary))})"
                 raise TimeoutError(
-                    f"Timed out after {timeout:.2f}s waiting for '{normalized}': {last_detail}."
+                    f"Timed out after {timeout:.2f}s waiting for '{normalized}': "
+                    f"{last_detail}{failed_suffix}."
                 )
             time.sleep(min(interval, remaining))
 
@@ -838,6 +855,7 @@ def register(
                 if scope is not None:
                     kwargs["only_handles"] = scope
                 desktop_state = desktop.get_state(**kwargs)
+                check_tree.last_state = desktop_state
                 return _matches_wait_condition(
                     desktop_state=desktop_state,
                     condition=condition,

@@ -265,8 +265,14 @@ def register(
             if handles:
                 options["only_handles"] = handles
                 scope_note = f" in windows matching {window_name!r}"
+        # Find answers with labels, so its capture replaces the one labels resolve against.
         desktop_state = desktop.get_state(
-            use_vision=False, use_dom=use_dom, use_ui_tree=True, use_annotation=False, **options
+            use_vision=False,
+            use_dom=use_dom,
+            use_ui_tree=True,
+            use_annotation=False,
+            update_labels=True,
+            **options,
         )
         tree_state = desktop_state.tree_state
         nodes = tree_state.labelled_nodes()

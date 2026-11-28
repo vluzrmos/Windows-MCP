@@ -262,6 +262,7 @@ class Tree:
             element_limit=self.element_budget.limit,
             container_nodes=list(self.container_nodes),
             max_depth=max_depth,
+            failed_handles=list(dict.fromkeys(failed_handles)),
         )
 
     def get_subtree_state(self, root: ElementHandle, max_depth: Optional[int] = None) -> TreeState:

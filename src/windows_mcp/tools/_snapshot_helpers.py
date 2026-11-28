@@ -25,7 +25,8 @@ from windows_mcp.desktop.views import DesktopState
 
 logger = logging.getLogger(__name__)
 
-MAX_IMAGE_WIDTH, MAX_IMAGE_HEIGHT = 1920, 1080
+DEFAULT_MAX_IMAGE_WIDTH, DEFAULT_MAX_IMAGE_HEIGHT = 1920, 1080
+MAX_IMAGE_WIDTH, MAX_IMAGE_HEIGHT = DEFAULT_MAX_IMAGE_WIDTH, DEFAULT_MAX_IMAGE_HEIGHT
 COMPACT_IMAGE_WIDTH, COMPACT_IMAGE_HEIGHT = 1280, 720
 COMPACT_4K_IMAGE_WIDTH, COMPACT_4K_IMAGE_HEIGHT = 1920, 1080
 NORMAL_4K_IMAGE_WIDTH, NORMAL_4K_IMAGE_HEIGHT = 2560, 1440
@@ -88,16 +89,48 @@ def _screenshot_scale() -> float:
     return scale
 
 
+def _max_image_size() -> Size | None:
+    """Read WINDOWS_MCP_MAX_IMAGE_SIZE: ``WIDTHxHEIGHT``, or ``none`` for no cap.
+
+    Unset or empty keeps the default 1920x1080 cap. An invalid value is logged and
+    the default is used.
+    """
+    default = Size(width=DEFAULT_MAX_IMAGE_WIDTH, height=DEFAULT_MAX_IMAGE_HEIGHT)
+    value = os.getenv("WINDOWS_MCP_MAX_IMAGE_SIZE", "").strip().lower()
+    if not value:
+        return default
+    if value in {"none", "off", "0"}:
+        return None
+    try:
+        width, height = (int(part) for part in value.split("x"))
+        if width <= 0 or height <= 0:
+            raise ValueError(value)
+    except ValueError:
+        logger.warning(
+            "Invalid WINDOWS_MCP_MAX_IMAGE_SIZE value %r, using %dx%d",
+            value,
+            default.width,
+            default.height,
+        )
+        return default
+    return Size(width=width, height=height)
+
+
 def _log_capped_scale(
-    scale: float, desktop_state: DesktopState, max_size: Callable[[int, int], Size]
+    scale: float,
+    desktop_state: DesktopState,
+    max_image_size: Size | Callable[[int, int], Size] | None = None,
 ) -> None:
     """Warn once when the image cap lowered a WINDOWS_MCP_SCREENSHOT_SCALE that was set.
 
     Desktop.get_state() applies the smaller of the configured scale and the one that fits
-    the capture in the cap ``max_size`` returns for its size (it depends on the resolution
-    mode). With the variable unset no scale was asked for and the cap alone sizes the
-    image, so that case is not reported.
+    the capture in the image cap: WINDOWS_MCP_MAX_IMAGE_SIZE when set, otherwise the
+    cap of the resolution mode. With the variable unset no scale was asked for and the
+    cap alone sizes the image, so that case is not reported. Without a cap nothing can
+    lower the scale.
     """
+    if max_image_size is None:
+        return
     if not os.getenv("WINDOWS_MCP_SCREENSHOT_SCALE", "").strip():
         return
     applied_scale = desktop_state.screenshot_scale
@@ -107,7 +140,11 @@ def _log_capped_scale(
         return
     _logged_capped_scales.add(scale)
     size = desktop_state.screenshot_original_size
-    cap = max_size(size.width, size.height)
+    cap = (
+        max_image_size(size.width, size.height)
+        if callable(max_image_size)
+        else max_image_size
+    )
     logger.warning(
         "WINDOWS_MCP_SCREENSHOT_SCALE %s lowered to %s for a %dx%d capture: "
         "screenshots are capped at %dx%d",
@@ -132,6 +169,10 @@ def _as_region(value: list | str | None) -> list | None:
 
 
 WINDOWS_NOT_LISTED = "Not listed: Screenshot skips window enumeration. Call Snapshot for windows."
+UI_TREE_NOT_LISTED = (
+    "Not listed: use_ui_tree=False skips the UI tree. Call Snapshot with use_ui_tree=True "
+    "for elements."
+)
 
 
 def _image_origin(desktop_state: DesktopState) -> tuple[int, int]:
@@ -193,6 +234,7 @@ def capture_desktop_state(
 
     resolution_mode = _normalize_resolution(resolution)
     image_format = "jpeg" if resolution_mode == "compact" else "png"
+
     def max_size_resolver(w: int, h: int) -> Size:
         return _resolve_max_image_size(resolution_mode, w, h)
 
@@ -203,6 +245,13 @@ def capture_desktop_state(
         grid_lines = (int(width_reference_line), int(height_reference_line))
 
     scale = _screenshot_scale()
+    # WINDOWS_MCP_MAX_IMAGE_SIZE, when set, overrides the resolution mode's cap ("none"
+    # removes the cap); otherwise the cap follows the resolution mode.
+    max_image_size: Size | Callable[[int, int], Size] | None = (
+        _max_image_size()
+        if os.getenv("WINDOWS_MCP_MAX_IMAGE_SIZE", "").strip()
+        else max_size_resolver
+    )
     desktop_state = desktop.get_state(
         use_vision=use_vision,
         use_dom=use_dom,
@@ -213,10 +262,13 @@ def capture_desktop_state(
         grid_lines=grid_lines,
         display_indices=display_indices,
         region=region,
-        max_image_size=max_size_resolver,
+        max_image_size=max_image_size,
+        # Labels number the elements a capture lists. Without the UI tree it lists none,
+        # so the labels of the last Snapshot that did stay valid.
+        update_labels=use_ui_tree,
         **{key: value for key, value in (tree_options or {}).items() if value is not None},
     )
-    _log_capped_scale(scale, desktop_state, max_size_resolver)
+    _log_capped_scale(scale, desktop_state, max_image_size)
     if profile_enabled:
         desktop_state_ms = (time.perf_counter() - stage_started_at) * 1000
         stage_started_at = time.perf_counter()
@@ -228,9 +280,10 @@ def capture_desktop_state(
         windows = desktop_state.windows_to_string()
         active_window = desktop_state.active_window_to_string()
     else:
-        # The fast path never enumerates windows (see Desktop.get_state), so an empty
-        # list here means "not looked at", not "there are none".
+        # The fast path never enumerates windows or walks the UI tree (see
+        # Desktop.get_state), so empty lists here mean "not looked at", not "there are none".
         windows = active_window = WINDOWS_NOT_LISTED
+        semantic_tree = UI_TREE_NOT_LISTED
     active_desktop = desktop_state.active_desktop_to_string()
     all_desktops = desktop_state.desktops_to_string()
     if profile_enabled:
